@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from enum import StrEnum
 import logging
 from typing import TYPE_CHECKING, Any, Self, TypeVar
 
@@ -38,15 +36,36 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
 )
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, format_mac
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.util import dt as dt_util
 
+from .acl import (
+    DEFAULT_ACL_ZONES,
+    AclRule,
+    AclZoneConfig,
+    async_apply_wan_access,
+    async_detect_acl_support,
+    async_get_acl_rules,
+    async_sync_wan_acl_rules,
+    is_wan_blocking_rule,
+)
+from .clients import (
+    AccessControlConfig,
+    ClientCounts,
+    ClientDevInfo,
+    _count_clients_by_type,
+    async_apply_internet_access,
+    async_detect_access_control_mode,
+    async_get_access_control_config,
+    is_access_control_blocked,
+    update_access_control_config,
+)
 from .const import (
     API_PATH,
     CONF_TRACK_RANDOMIZED_MAC,
+    DEFAULT_DEVICE_NAME,
     DEFAULT_TRACK_RANDOMIZED_MAC,
     DEFAULT_VERIFY_SSL,
     DOMAIN,
@@ -67,92 +86,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 REBOOT_GRACE_PERIOD: int = 90
 T = TypeVar("T")
-
-
-class DeviceInterfaceType(StrEnum):
-    """Enum for the possible interface types reported by glipy."""
-
-    WIFI_24 = "2.4GHz"
-    WIFI_5 = "5GHz"
-    LAN = "LAN"
-    WIFI_24_GUEST = "2.4GHz Guest"
-    WIFI_5_GUEST = "5GHz Guest"
-    UNKNOWN = "Unknown"
-    DONGLE = "Dongle"
-    BYPASS_ROUTE = "Bypass Route"
-    MLO = "MLO"
-    MLO_GUEST = "MLO Guest"
-    WIFI_6 = "6GHz"
-    WIFI_6_GUEST = "6GHz Guest"
-
-
-# Maps the integer interface type reported by the API to a member of
-# DeviceInterfaceType. The API uses two distinct indices for "unknown".
-DEVICE_INTERFACE_TYPE_MAP: dict[int, DeviceInterfaceType] = {
-    0: DeviceInterfaceType.WIFI_24,
-    1: DeviceInterfaceType.WIFI_5,
-    2: DeviceInterfaceType.LAN,
-    3: DeviceInterfaceType.WIFI_24_GUEST,
-    4: DeviceInterfaceType.WIFI_5_GUEST,
-    5: DeviceInterfaceType.UNKNOWN,
-    6: DeviceInterfaceType.DONGLE,
-    7: DeviceInterfaceType.BYPASS_ROUTE,
-    8: DeviceInterfaceType.UNKNOWN,
-    9: DeviceInterfaceType.MLO,
-    10: DeviceInterfaceType.MLO_GUEST,
-    11: DeviceInterfaceType.WIFI_6,
-    12: DeviceInterfaceType.WIFI_6_GUEST,
-}
-
-# Interface types grouped for the connected-client breakdown counts.
-_GUEST_INTERFACE_TYPES: frozenset[DeviceInterfaceType] = frozenset(
-    {
-        DeviceInterfaceType.WIFI_24_GUEST,
-        DeviceInterfaceType.WIFI_5_GUEST,
-        DeviceInterfaceType.WIFI_6_GUEST,
-        DeviceInterfaceType.MLO_GUEST,
-    }
-)
-_WIRELESS_INTERFACE_TYPES: frozenset[DeviceInterfaceType] = frozenset(
-    {
-        DeviceInterfaceType.WIFI_24,
-        DeviceInterfaceType.WIFI_5,
-        DeviceInterfaceType.WIFI_6,
-        DeviceInterfaceType.MLO,
-    }
-)
-
-
-@dataclass(frozen=True)
-class ClientCounts:
-    """Counts of currently-connected clients grouped by connection type."""
-
-    total: int = 0
-    wired: int = 0
-    wireless: int = 0
-    guest: int = 0
-
-
-def _count_clients_by_type(
-    clients: dict[str, ClientEntry],
-) -> ClientCounts:
-    """Group connected clients into wired / wireless / guest counts."""
-    wired = wireless = guest = 0
-    for client in clients.values():
-        if not client.online:
-            continue
-        iface_type = DEVICE_INTERFACE_TYPE_MAP.get(
-            client.type, DeviceInterfaceType.UNKNOWN
-        )
-        if iface_type == DeviceInterfaceType.LAN:
-            wired += 1
-        elif iface_type in _GUEST_INTERFACE_TYPES:
-            guest += 1
-        elif iface_type in _WIRELESS_INTERFACE_TYPES:
-            wireless += 1
-    return ClientCounts(
-        total=wired + wireless + guest, wired=wired, wireless=wireless, guest=guest
-    )
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -227,6 +160,7 @@ class GLinetRouter:
         self._factory_mac: str = "UNKNOWN"
         self._model: str = "UNKNOWN"
         self._sw_v: str = "UNKNOWN"
+        self._router_device_id: str | None = None
 
         # State
         self._devices: dict[str, ClientDevInfo] = {}
@@ -239,6 +173,11 @@ class GLinetRouter:
         self._tailscale_connection: bool | None = None
         self._led_enable: bool | None = None
         self._led_supported: bool = False
+        self._use_black_white_list: bool = False
+        self._access_control: AccessControlConfig | None = None
+        self._wan_acl_supported: bool = False
+        self._wan_acl_zones: AclZoneConfig = DEFAULT_ACL_ZONES
+        self._wan_acl_rules: dict[str, AclRule] = {}
         self._wan_status: dict[str, SystemStatusNetwork] = {}
         self._known_wan_interfaces: set[str] = set()
         self._warned_wan_interfaces: set[str] = set()
@@ -290,6 +229,8 @@ class GLinetRouter:
         self._factory_mac = router_info["mac"]
 
         await self._async_detect_led_support()
+        await self._async_detect_access_control_mode()
+        await self._async_detect_acl_support()
 
         self._late_init_complete = True
 
@@ -490,6 +431,18 @@ class GLinetRouter:
         if all_clients is None:
             return
 
+        if self._use_black_white_list:
+            access_config = await self._update_platform(
+                self._async_get_access_control_config
+            )
+            if access_config is not None:
+                self._access_control = access_config
+
+        if self._wan_acl_supported:
+            acl_rules = await self._update_platform(self._async_get_wan_acl_rules)
+            if acl_rules is not None:
+                self._wan_acl_rules = acl_rules
+
         all_clients_by_mac = {mac.lower(): dev for mac, dev in all_clients.items()}
 
         uptime = self._system_status.uptime if self._system_status else None
@@ -517,7 +470,17 @@ class GLinetRouter:
         }
         for device_mac, device in list(self._devices.items()):
             dev_info = all_clients_by_mac.get(device_mac.lower())
-            device.update(dev_info, self._consider_home)
+            blocked = (
+                self._is_client_blocked(device_mac, dev_info)
+                if dev_info is not None
+                else None
+            )
+            device.update(
+                dev_info,
+                self._consider_home,
+                blocked=blocked,
+                wan_blocked=self._is_client_wan_blocked(device_mac),
+            )
             if (
                 dev_info is None
                 and not device.is_connected
@@ -541,8 +504,14 @@ class GLinetRouter:
                 continue
 
             device = ClientDevInfo(device_mac)
-            device.update(dev_info)
+            device.update(
+                dev_info,
+                blocked=self._is_client_blocked(device_mac, dev_info),
+                wan_blocked=self._is_client_wan_blocked(device_mac),
+            )
             self._devices[device_mac] = device
+            if self._router_device_id is not None and device.is_connected:
+                self.register_client_device(device)
             _LOGGER.debug(
                 "Discovered new tracked device %s (name=%r alias=%r)",
                 device_mac,
@@ -551,6 +520,10 @@ class GLinetRouter:
             )
 
         self._client_counts = _count_clients_by_type(all_clients)
+        if self._wan_acl_supported and self._wan_acl_rules:
+            synced = await self._update_platform(self._async_sync_wan_acl_rules)
+            if synced is not None:
+                self._wan_acl_rules = synced
 
     async def update_wifi_ifaces_state(self) -> None:
         """Make a call to the API to get the WiFi ifaces config state."""
@@ -588,6 +561,99 @@ class GLinetRouter:
             ) from exc
         self._led_supported = True
         self._led_enable = config.led_enable
+
+    async def _async_call_with_token_retry(
+        self, api_callable: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Execute an API mutation, renewing the session token once on TokenError."""
+        try:
+            return await api_callable()
+        except TokenError:
+            await self.renew_token()
+            return await api_callable()
+
+    async def _async_get_access_control_config(self) -> AccessControlConfig:
+        """Fetch black/white list access control config on firmware 4.8+/4.9+."""
+        return await async_get_access_control_config(self._api)
+
+    async def _async_get_wan_acl_rules(self) -> dict[str, AclRule]:
+        """Fetch managed WAN ACL rules from firewall.get_acl_rule_list."""
+        return await async_get_acl_rules(self._api)
+
+    async def _async_sync_wan_acl_rules(self) -> dict[str, AclRule]:
+        """Sync active managed WAN ACL rules to current client IPs and zone."""
+        return await async_sync_wan_acl_rules(
+            self._api,
+            self._wan_acl_rules,
+            self._devices,
+            self._wan_acl_zones.source_zones,
+            _LOGGER,
+        )
+
+    async def _async_detect_access_control_mode(self) -> None:
+        """Probe black_white_list support once to select the blocking backend."""
+        supported, config = await async_detect_access_control_mode(
+            self._api, self._host, _LOGGER
+        )
+        self._use_black_white_list = supported
+        self._access_control = config
+
+    async def _async_detect_acl_support(self) -> None:
+        """Probe firewall ACL support once to decide whether to expose WAN switches."""
+        supported, zones, rules = await async_detect_acl_support(
+            self._api, self._host, _LOGGER
+        )
+        self._wan_acl_supported = supported
+        self._wan_acl_zones = zones
+        self._wan_acl_rules = rules
+
+    def _is_client_blocked(self, mac: str, dev_info: ClientEntry) -> bool:
+        """Determine whether a client is currently blocked from internet access."""
+        if self._use_black_white_list and self._access_control is not None:
+            return is_access_control_blocked(self._access_control, mac)
+        return bool(dev_info.blocked)
+
+    def _is_client_wan_blocked(self, mac: str) -> bool | None:
+        """Determine whether WAN-only ACL blocking is currently active for a client."""
+        if not self._wan_acl_supported:
+            return None
+        return is_wan_blocking_rule(self._wan_acl_rules.get(format_mac(mac)))
+
+    async def async_set_client_internet_access(self, mac: str, *, allow: bool) -> None:
+        """Allow or block internet access for a client device."""
+        await self._async_call_with_token_retry(
+            lambda: async_apply_internet_access(
+                self._api,
+                mac,
+                allow=allow,
+                use_black_white_list=self._use_black_white_list,
+                config=self._access_control,
+            )
+        )
+        if (device := self.get_device(mac)) is not None:
+            device.set_blocked(not allow)
+        if self._use_black_white_list and self._access_control is not None:
+            self._access_control = update_access_control_config(
+                self._access_control, mac, allow=allow
+            )
+
+    async def async_set_client_wan_access(self, mac: str, *, allow: bool) -> None:
+        """Allow or block WAN-only access for a client via firewall ACL rules."""
+        device = self.get_device(mac)
+
+        async def _apply() -> dict[str, AclRule]:
+            return await async_apply_wan_access(
+                self._api,
+                mac,
+                allow=allow,
+                cached_rules=self._wan_acl_rules,
+                device=device,
+                zones=self._wan_acl_zones,
+            )
+
+        self._wan_acl_rules = await self._async_call_with_token_retry(_apply)
+        if device is not None:
+            device.set_wan_blocked(not allow)
 
     async def update_tailscale_config(self) -> None:
         """Make a call to the API to check tailscale configuration and details."""
@@ -798,6 +864,11 @@ class GLinetRouter:
         return self._led_supported
 
     @property
+    def wan_acl_supported(self) -> bool:
+        """Return whether the router supports firewall ACL WAN-only blocking."""
+        return self._wan_acl_supported
+
+    @property
     def wireguard_clients(self) -> dict[int, WireGuardClient]:
         """Return router wireguard clients."""
         return self._wireguard_clients
@@ -840,6 +911,67 @@ class GLinetRouter:
         """Mark interfaces as already-registered so we don't fire signal_wan_new for them."""
         self._known_wan_interfaces.update(interfaces)
 
+    def get_device(self, mac: str) -> ClientDevInfo | None:
+        """Return a tracked client device by MAC address, case-insensitively."""
+        if (device := self._devices.get(mac)) is not None:
+            return device
+        target_mac = mac.lower()
+        for dev_mac, device in self._devices.items():
+            if dev_mac.lower() == target_mac:
+                return device
+        return None
+
+    def register_router_device(self) -> str:
+        """Ensure the router device is registered and return its registry ID."""
+        device_entry = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self._entry.entry_id,
+            identifiers={(DOMAIN, self._entry.unique_id or self.factory_mac)},
+            connections={
+                (CONNECTION_NETWORK_MAC, format_mac(self.factory_mac)),
+                (CONNECTION_NETWORK_MAC, adjust_mac(self.factory_mac, 1)),
+            },
+            name=self.name,
+            model=self.model or "GL-iNet Router",
+            manufacturer="GL-iNet",
+            configuration_url=self._host,
+            sw_version=self._sw_v,
+        )
+        self._router_device_id = device_entry.id
+        return device_entry.id
+
+    def register_client_device(self, device: ClientDevInfo) -> str:
+        """Ensure a client device is registered via this router and return its ID."""
+        router_device_id = (
+            self._router_device_id
+            if self._router_device_id is not None
+            else self.register_router_device()
+        )
+        device_entry = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self._entry.entry_id,
+            connections={(CONNECTION_NETWORK_MAC, format_mac(device.mac))},
+            name=device.name or DEFAULT_DEVICE_NAME,
+            via_device_id=router_device_id,
+        )
+        return device_entry.id
+
+    def register_client_devices(self) -> None:
+        """Pre-register known client devices before entity platforms load."""
+        for device in self._devices.values():
+            self.register_client_device(device)
+
+    def client_device_info(self, device: ClientDevInfo) -> DeviceInfo:
+        """Return DeviceInfo for a client device linked to this router."""
+        if self._router_device_id is not None:
+            return DeviceInfo(
+                connections={(CONNECTION_NETWORK_MAC, format_mac(device.mac))},
+                name=device.name or DEFAULT_DEVICE_NAME,
+                via_device_id=self._router_device_id,
+            )
+        return DeviceInfo(
+            connections={(CONNECTION_NETWORK_MAC, format_mac(device.mac))},
+            name=device.name or DEFAULT_DEVICE_NAME,
+        )
+
 
 @dataclass
 class WireGuardClient:
@@ -851,102 +983,3 @@ class WireGuardClient:
     group_id: int
     peer_id: int
     tunnel_id: int | None = None
-
-
-class ClientDevInfo:
-    """Representation of a device connected to the router."""
-
-    def __init__(self, mac: str, name: str | None = None) -> None:
-        """Initialize a connected device."""
-        self._mac: str = mac
-        self._name: str | None = name
-        self._ip_address: str | None = None
-        self._last_activity: datetime = dt_util.utcnow() - timedelta(days=1)
-        self._connected: bool = False
-        self._available: bool = True
-        self._if_type: DeviceInterfaceType = DeviceInterfaceType.UNKNOWN
-
-    def update(
-        self,
-        dev_info: ClientEntry | None = None,
-        consider_home: float = 0,
-    ) -> None:
-        """Update connected device info."""
-        now: datetime = dt_util.utcnow()
-        if dev_info:
-            self._available = True
-            # Prefer the user-defined alias as a name
-            alias = dev_info.alias
-            if alias and alias.strip():
-                self._name = alias
-            else:
-                # If no alias, fallback to auto-assigned name field
-                name = dev_info.name
-                if name and name.strip() and name != "*":
-                    self._name = name
-                elif not self._name:
-                    self._name = self._mac.replace(":", "_")
-
-            if dev_info.ip:
-                self._ip_address = dev_info.ip
-
-            if dev_info.online:
-                self._last_activity = now
-                self._connected = True
-            elif self._connected:
-                self._connected = (
-                    now - self._last_activity
-                ).total_seconds() < consider_home
-            else:
-                self._connected = False
-
-            self._if_type = DEVICE_INTERFACE_TYPE_MAP.get(
-                dev_info.type, DeviceInterfaceType.UNKNOWN
-            )
-        elif self._connected:
-            # dev_info is None (device completely omitted from router response)
-            self._connected = (
-                now - self._last_activity
-            ).total_seconds() < consider_home
-            self._available = self._connected
-            if not self._connected:
-                self._ip_address = None
-        else:
-            self._connected = False
-            self._available = False
-            self._ip_address = None
-
-    @property
-    def available(self) -> bool:
-        """Return available status."""
-        return self._available
-
-    @property
-    def is_connected(self) -> bool:
-        """Return connected status."""
-        return self._connected
-
-    @property
-    def interface_type(self) -> DeviceInterfaceType:
-        """Return device interface type."""
-        return self._if_type
-
-    @property
-    def mac(self) -> str:
-        """Return device mac address."""
-        return self._mac
-
-    @property
-    def name(self) -> str | None:
-        """Return device name."""
-        return self._name
-
-    @property
-    def ip_address(self) -> str | None:
-        """Return device ip address."""
-        return self._ip_address
-
-    @property
-    def last_activity(self) -> datetime:
-        """Return device last activity."""
-        return self._last_activity

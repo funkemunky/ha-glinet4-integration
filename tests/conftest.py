@@ -72,6 +72,7 @@ async def mock_api(hass: HomeAssistant, mock_router: MockRouter) -> MockGLinet:
         "router_get_status",
         "connected_clients",
         "all_clients",
+        "block_client",
         "disconnected_clients",
         "wifi_ifaces_get",
         "wireguard_client_list",

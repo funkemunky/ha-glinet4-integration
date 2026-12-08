@@ -10,7 +10,11 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import TRACK_RANDOMIZED_MAC_DISABLED, TRACK_RANDOMIZED_MAC_ENABLED
+from .const import (
+    DEFAULT_DEVICE_NAME,
+    TRACK_RANDOMIZED_MAC_DISABLED,
+    TRACK_RANDOMIZED_MAC_ENABLED,
+)
 from .coordinator import GLinetConfigEntry, GLinetStatusCoordinator
 from .utils import is_randomized_mac
 
@@ -18,9 +22,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
     from homeassistant.helpers.typing import StateType
 
-    from .router import ClientDevInfo
-
-DEFAULT_DEVICE_NAME = "Unknown device"
+    from .clients import ClientDevInfo
 
 _LOGGER = logging.getLogger(__name__)
 

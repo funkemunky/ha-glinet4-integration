@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 
     from homeassistant.core import HomeAssistant
 
-    from .router import ClientCounts, GLinetRouter, WireGuardClient
+    from .clients import ClientCounts
+    from .router import GLinetRouter, WireGuardClient
 
 _LOGGER = logging.getLogger(__name__)
 

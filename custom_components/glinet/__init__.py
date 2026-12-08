@@ -66,6 +66,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GLinetConfigEntry) -> bo
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
+    router.register_router_device()
+    router.register_client_devices()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

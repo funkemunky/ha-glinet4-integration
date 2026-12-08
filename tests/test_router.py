@@ -27,13 +27,13 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.glinet.const import DOMAIN
-from custom_components.glinet.router import (
+from custom_components.glinet.clients import (
     DEVICE_INTERFACE_TYPE_MAP,
     ClientDevInfo,
     DeviceInterfaceType,
-    GLinetRouter,
 )
+from custom_components.glinet.const import DEFAULT_DEVICE_NAME, DOMAIN
+from custom_components.glinet.router import GLinetRouter
 from homeassistant.components.device_tracker import DOMAIN as TRACKER_DOMAIN
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
@@ -43,7 +43,7 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
 )
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import MOCK_STATUS, POLLED_METHODS
 
@@ -952,3 +952,39 @@ async def test_update_system_status_registers_new_wan_interface(
 
     await router.update_system_status()
     assert "new_wan_iface" in router._known_wan_interfaces
+
+
+async def test_client_dev_info_blocked_and_router_device_helpers(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+) -> None:
+    """Test ClientDevInfo blocked tracking and GLinetRouter client helpers."""
+    router: GLinetRouter = init_integration.runtime_data.router
+
+    client_dev = ClientDevInfo("AA:BB:CC:DD:EE:01")
+    assert client_dev.blocked is None
+
+    client_dev.update(
+        ClientEntry(
+            mac="AA:BB:CC:DD:EE:01", name="TestClient", online=True, blocked=True
+        )
+    )
+    assert client_dev.blocked is True
+    client_dev.set_blocked(False)
+    assert client_dev.blocked is False
+
+    # Case-insensitive lookup and missing lookup
+    found = router.get_device("b8:27:eb:44:55:66")
+    assert found is not None
+    assert found.mac == "B8:27:EB:44:55:66"
+    assert router.get_device("11:22:33:44:55:66") is None
+
+    # client_device_info links via_device_id to the router
+    dev_info = router.client_device_info(found)
+    assert (dr.CONNECTION_NETWORK_MAC, "b8:27:eb:44:55:66") in dev_info["connections"]
+    assert dev_info["via_device_id"] == router._router_device_id
+
+    router._router_device_id = None
+    unnamed_info = router.client_device_info(ClientDevInfo("00:11:22:33:44:55"))
+    assert unnamed_info["name"] == DEFAULT_DEVICE_NAME
+    assert "via_device_id" not in unnamed_info

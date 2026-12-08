@@ -94,6 +94,8 @@ The GL-iNet integration provides the following platforms and entities:
 - **WireGuard Clients**: Independent toggles for configured WireGuard VPN client tunnels.
 - **Tailscale**: Toggle the router's Tailscale connection on or off, with LAN subnet exposure attributes.
 - **LED Control**: Turn the router's hardware status LEDs on or off.
+- **Client Internet Access**: Toggle internet access on or off per client device directly from its Home Assistant device page or via `switch.turn_on` / `switch.turn_off` automations.
+- **Client WAN Access (Local Traffic Allowed)**: On firmware 4.9+ routers supporting firewall ACL rules, toggle outbound WAN access (`switch.<device>_wan_access`) off while keeping local LAN traffic allowed.
 
 ### 📊 Diagnostic Sensors
 
@@ -179,6 +181,37 @@ actions:
   - action: switch.turn_on
     target:
       entity_id: switch.gl_mt6000_tailscale
+```
+
+### 4. Pause Client Internet Access on a Schedule
+
+Block a client device's internet access at bedtime and restore it in the morning:
+
+```yaml
+alias: Router - Bedtime Internet Pause
+triggers:
+  - trigger: time
+    at: "22:00:00"
+    id: bedtime
+  - trigger: time
+    at: "07:00:00"
+    id: morning
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: bedtime
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.kids_tablet_internet_access
+      - conditions:
+          - condition: trigger
+            id: morning
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.kids_tablet_internet_access
 ```
 
 ---

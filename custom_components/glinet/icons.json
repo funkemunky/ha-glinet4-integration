@@ -56,6 +56,20 @@
           "off": "mdi:led-off",
           "on": "mdi:led-on"
         }
+      },
+      "client_internet_access": {
+        "default": "mdi:web",
+        "state": {
+          "off": "mdi:web-off",
+          "on": "mdi:web"
+        }
+      },
+      "client_wan_access": {
+        "default": "mdi:earth",
+        "state": {
+          "off": "mdi:earth-off",
+          "on": "mdi:earth"
+        }
       }
     },
     "button": {

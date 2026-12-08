@@ -97,7 +97,9 @@
     "switch": {
       "tailscale": { "name": "Tailscale" },
       "wireguard_client": { "name": "WG Client {client_name}" },
-      "led": { "name": "LED" }
+      "led": { "name": "LED" },
+      "client_internet_access": { "name": "Internet access" },
+      "client_wan_access": { "name": "WAN access" }
     },
     "button": {
       "reboot": { "name": "Reboot" }

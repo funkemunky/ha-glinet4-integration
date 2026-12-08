@@ -42,6 +42,7 @@ A Home Assistant custom component for **GL.iNet routers** powered by [their API 
 - **WireGuard Clients**: Independent toggle switches for each configured WireGuard VPN client tunnel to connect or disconnect on demand.
 - **Tailscale**: Toggle the router's Tailscale connection on and off, with LAN subnet exposure visibility.
 - **LED Control**: Turn the router's status LEDs on or off (mirrors the LED toggle on the GL.iNet admin panel's System overview page) — handy for darkening the router at night.
+- **Client Internet Access**: Per-client switch attached to each client device in Home Assistant to block or restore WAN/internet access (`switch.turn_off` / `switch.turn_on`), supporting automations across firmware 4.0–4.7 and 4.8+/4.9+.
 
 ### 📊 Diagnostic Sensors
 
@@ -171,7 +172,6 @@ If you want to contribute to this integration:
 
 ### 💡 Features Under Consideration
 
-- [ ] **WAN Access control**: Implement a WAN on/off switch for each client device to enable control of IoT and parental controls
 - [ ] **Port Forwarding**: Implement switches to enable/disable port-forwarding rules
 - [ ] **Network & Bandwidth Sensors**: Real-time upload and download rate sensors for devices.
 - [ ] **VPN Policy Routing**: Automate switching VPN client routing policies per device (e.g. for bypassing geofilters in automations).
@@ -181,6 +181,8 @@ If you want to contribute to this integration:
 - [ ] **Smart Home Protocols**: Explore integration with GL.iNet smart home Bluetooth LE and OpenThread border router endpoints.
 
 ### ✅ Completed
+
+- [x] **WAN Access Control**: Implemented per-client Internet Access switches (`switch.<device>_internet_access`) and firmware 4.9+ firewall-ACL WAN Access switches (`switch.<device>_wan_access`, blocking WAN while allowing local LAN traffic).
 
 - [x] **Home Assistant Quality Scale**: Reached **Platinum** quality scale tier with full documentation ([`docs/glinet.markdown`](docs/glinet.markdown)).
 - [x] **Switch from `.get()` to Attributes**: Replaced dictionary `.get()` calls with strongly-typed `gli4py` class attributes across router, sensors, switches, and diagnostics.

@@ -37,8 +37,8 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
     from homeassistant.helpers.typing import StateType
 
+    from .clients import ClientCounts
     from .coordinator import GLinetConfigEntry
-    from .router import ClientCounts
 
 _LOGGER = logging.getLogger(__name__)
 
